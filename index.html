@@ -1,0 +1,682 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <title>COVID-19 Tracker</title>
+
+  <!-- Tailwind (for quick UI) -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- Leaflet (map) -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
+  <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+
+  <!-- Leaflet heat plugin -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet.heat/0.2.0/leaflet-heat.js"></script>
+
+  <!-- Chart.js -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+  <style>
+    :root {
+      --bg: #f3f4f6;
+      --card: #ffffff;
+      --muted: #475569;
+      --accent: #0ea5a4;
+    }
+    .dark { --bg: #071028; --card: #07162a; --muted: #a8c3da; --accent: #06b6d4; }
+    html,body,#app{height:100%}
+    body { margin:0; font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial; background:var(--bg); color:var(--muted); }
+    .container { max-width:1200px; margin:0 auto; padding:16px; }
+    .card { background:var(--card); border-radius:12px; padding:14px; box-shadow:0 8px 30px rgba(2,6,23,0.06); transition: transform .25s, opacity .35s; opacity:0; transform: translateY(8px); }
+    .card.show { opacity:1; transform: translateY(0); }
+    header { display:flex; justify-content:space-between; align-items:center; gap:1rem; margin-bottom:16px; }
+    header h1 { margin:0; font-size:1.25rem; color:var(--accent); }
+    .controls { display:flex; gap:8px; align-items:center; }
+    #map { height:480px; border-radius:10px; margin-top:10px; }
+    canvas { width:100% !important; }
+    #topChart, #historyChart, #compareChart, #countryPie { height:260px !important; }
+    .loader { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; background: rgba(2,6,23,0.4); z-index:60; display:none; }
+    .spinner { width:56px; height:56px; border-radius:50%; border:6px solid rgba(255,255,255,0.12); border-top-color:var(--accent); animation:spin 1s linear infinite; }
+    @keyframes spin { to { transform:rotate(360deg); } }
+    .flag { width:32px; height:20px; border-radius:4px; object-fit:cover; margin-right:8px; vertical-align:middle; }
+    .muted { color:var(--muted); }
+    .news-box { max-height:220px; overflow:auto; }
+    .btn { padding:8px 10px; border-radius:8px; border:1px solid rgba(0,0,0,0.06); background:transparent; cursor:pointer; }
+    .btn-primary { background:var(--accent); color:white; border:none }
+    .small { font-size:0.85rem }
+    footer { margin-top:18px; text-align:center; color:var(--muted); font-size:12px; }
+  </style>
+</head>
+<body id="app">
+  <div class="loader" id="loader"><div class="spinner" role="status" aria-label="Loading"></div></div>
+
+  <div class="container">
+    <header>
+      <div>
+        <h1>🦠 COVID-19 — Ultimate Tracker</h1>
+        <div class="small muted">Live data</div>
+      </div>
+
+      <div class="controls">
+        <label class="small muted">Auto-refresh</label>
+        <input id="autoRefresh" type="checkbox" checked/>
+        <select id="refreshInterval" class="btn small">
+          <option value="30000">30s</option>
+          <option value="60000">60s</option>
+          <option value="120000">2m</option>
+          <option value="300000">5m</option>
+        </select>
+
+        <button id="refreshBtn" class="btn">Refresh</button>
+        <button id="downloadCSV" class="btn">Download CSV</button>
+        <button id="themeToggle" class="btn">Toggle Dark</button>
+      </div>
+    </header>
+
+    <!-- Global counters -->
+    <div class="grid" style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:12px;">
+      <div class="card show" id="card-global-cases">
+        <div class="small muted">Total Confirmed</div>
+        <div id="globalCases" style="font-size:1.6rem;font-weight:600">—</div>
+      </div>
+      <div class="card show" id="card-global-recovered">
+        <div class="small muted">Total Recovered</div>
+        <div id="globalRecovered" style="font-size:1.6rem;font-weight:600">—</div>
+      </div>
+      <div class="card show" id="card-global-deaths">
+        <div class="small muted">Total Deaths</div>
+        <div id="globalDeaths" style="font-size:1.6rem;font-weight:600">—</div>
+      </div>
+      <div class="card show" id="card-global-vax">
+        <div class="small muted">Total Vaccinated (est)</div>
+        <div id="globalVax" style="font-size:1.6rem;font-weight:600">—</div>
+      </div>
+    </div>
+
+    <!-- Map + right panel -->
+    <div style="display:grid; grid-template-columns: 2fr 1fr; gap:12px;">
+      <div class="card show">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <div style="display:flex;gap:8px;align-items:center;">
+            <input list="countryOptions" id="searchBox" class="btn small" style="width:260px" placeholder="Search country (type & press Enter)"/>
+            <datalist id="countryOptions"></datalist>
+            <button id="searchBtn" class="btn btn-primary small">Search</button>
+            <button id="fitMap" class="btn small">Fit All</button>
+            <label class="small muted">Heatmap</label>
+            <input id="heatToggle" type="checkbox" />
+          </div>
+          <div class="small muted">Last update: <span id="lastUpdated">—</span></div>
+        </div>
+
+        <div id="map"></div>
+      </div>
+
+      <aside>
+        <div class="card show">
+          <h3 class="small muted">Top 10 Countries (confirmed)</h3>
+          <div style="height:260px"><canvas id="topChart"></canvas></div>
+        </div>
+
+        <div class="card show" style="margin-top:12px">
+          <h3 class="small muted">Live News</h3>
+          <div id="news" class="news-box small"></div>
+        </div>
+      </aside>
+    </div>
+
+    <!-- details, history, compare -->
+    <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-top:12px;">
+      <div class="card show">
+        <div style="display:flex;gap:8px;align-items:center; margin-bottom:8px;">
+          <label class="small muted">Country</label>
+          <select id="countrySelect" class="btn small" style="min-width:180px"></select>
+          <button id="detailBtn" class="btn small">Show Details</button>
+          <button id="historyBtn" class="btn small btn-primary">30-day History</button>
+          <button id="predictBtn" class="btn small">Predict 7d</button>
+        </div>
+        <div style="display:flex;gap:12px;align-items:center">
+          <img id="countryFlag" class="flag" src="" alt="" style="display:none"/>
+          <div>
+            <div id="countryTitle" style="font-weight:600">Select a country</div>
+            <div id="countryStats" class="small muted">—</div>
+          </div>
+        </div>
+
+        <div style="height:240px; margin-top:12px"><canvas id="countryPie"></canvas></div>
+      </div>
+
+      <div class="card show">
+        <h3 class="small muted">Compare two countries (last 30d)</h3>
+        <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px">
+          <select id="compareA" class="btn small"></select>
+          <select id="compareB" class="btn small"></select>
+          <button id="compareBtn" class="btn btn-primary small">Compare</button>
+        </div>
+        <div style="height:260px"><canvas id="compareChart"></canvas></div>
+      </div>
+    </div>
+
+    <div style="display:flex;gap:12px;margin-top:12px">
+      <div class="card show" style="flex:1">
+        <h3 class="small muted">Global / Selected History</h3>
+        <div style="height:300px"><canvas id="historyChart"></canvas></div>
+      </div>
+
+      <div class="card show" style="width:260px">
+        <h3 class="small muted">Actions</h3>
+        <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
+          <button id="downloadBtn" class="btn btn-primary">Download Current Table as CSV</button>
+          <button id="autoCenter" class="btn">Center on Selected</button>
+        
+        </div>
+      </div>
+    </div>
+
+    <footer class="muted small"></footer>
+  </div>
+
+<script>
+/* ============================
+   CONFIG / GLOBALS
+   ============================ */
+const API_COUNTRIES = 'https://disease.sh/v3/covid-19/countries';
+const API_GLOBAL = 'https://disease.sh/v3/covid-19/all';
+const API_HISTORY = 'https://disease.sh/v3/covid-19/historical'; // /{country}?lastdays=30
+const API_VACCINES = 'https://disease.sh/v3/covid-19/vaccine/coverage/countries?lastdays=1&fullData=false';
+const NEWS_GOOGLE = 'https://news.google.com/rss/search?q=COVID-19';
+const REDDIT_RSS = 'https://www.reddit.com/r/coronavirus/.rss';
+const CORS_PROXY = 'https://api.allorigins.win/raw?url='; // simple no-key proxy for RSS
+
+let countriesCache = [];     // array of country objects
+let map, markersLayer, heatLayer;
+let topChart, historyChart, countryPieChart, compareChart;
+let autoRefreshTimer = null;
+let animationsEnabled = true;
+
+/* ============================
+   UTILITIES
+   ============================ */
+function qs(id){ return document.getElementById(id); }
+function showLoader(on=true){ qs('loader').style.display = on ? 'flex' : 'none'; }
+function num(x){ return x==null ? '—' : x.toLocaleString(); }
+async function safeFetch(url){ const r = await fetch(url); if(!r.ok) throw new Error('Network error '+r.status); return r.json(); }
+function fadeInCards(){ if(!animationsEnabled) return; document.querySelectorAll('.card').forEach((c,i)=> setTimeout(()=> c.classList.add('show'), i*80)); }
+function fadeOutCards(){ document.querySelectorAll('.card').forEach(c=> c.classList.remove('show')); }
+
+/* ============================
+   MAP INIT
+   ============================ */
+function initMap(){
+  map = L.map('map', { worldCopyJump:true }).setView([20,0], 2);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{ maxZoom:18 }).addTo(map);
+  markersLayer = L.layerGroup().addTo(map);
+  heatLayer = null;
+}
+
+/* ============================
+   RENDER MARKERS & HEATMAP
+   ============================ */
+function renderMarkers(list){
+  markersLayer.clearLayers();
+  const heatPoints = [];
+  for(const c of list){
+    const lat = c.countryInfo?.lat, lon = c.countryInfo?.long;
+    if (lat == null || lon == null) continue;
+    const radius = Math.max(5, Math.log10(Math.max(c.cases,10)) * 6);
+    const color = c.casesPerOneMillion > 20000 ? '#7f1720' : (c.casesPerOneMillion > 5000 ? '#f29b0f' : '#2b7cff');
+
+    const marker = L.circleMarker([lat,lon], {
+      radius, fillColor: color, color:'#111', weight:0.4, fillOpacity:0.6
+    }).bindPopup(`<b>${c.country}</b><br>Cases: ${num(c.cases)}<br>Active: ${num(c.active)}<br>Recovered: ${num(c.recovered)}<br>Deaths: ${num(c.deaths)}<br>Vax(est): ${num(c.vaccinated)}`);
+    markersLayer.addLayer(marker);
+
+    heatPoints.push([lat,lon, Math.log10(Math.max(c.cases,10))]);
+  }
+
+  if (qs('heatToggle').checked) {
+    if (heatLayer) map.removeLayer(heatLayer);
+    heatLayer = L.heatLayer(heatPoints, { radius: 25, blur: 30, maxZoom: 6 }).addTo(map);
+  } else {
+    if (heatLayer) { map.removeLayer(heatLayer); heatLayer = null; }
+  }
+}
+
+/* ============================
+   LOAD ALL DATA (countries + global + vaccines)
+   ============================ */
+async function loadAll(){
+  showLoader(true);
+  try {
+    const [countries, global, vaccines] = await Promise.all([
+      safeFetch(API_COUNTRIES).catch(()=>null),
+      safeFetch(API_GLOBAL).catch(()=>null),
+      safeFetch(API_VACCINES).catch(()=>null)
+    ]);
+
+    // Map vaccine data
+    const vmap = {};
+    if (Array.isArray(vaccines)) {
+      vaccines.forEach(v => {
+        vmap[v.country] = v.timeline ? Object.values(v.timeline)[0] : null;
+      });
+    }
+
+    if (!countries) throw new Error('Could not fetch country data');
+
+    // attach vaccines
+    countries.forEach(c => c.vaccinated = vmap[c.country] ?? null);
+
+    countriesCache = countries;
+    renderGlobal(global);
+    renderMarkers(countries);
+    populateSelectors(countries);
+    renderTop10(countries);
+    updateLastUpdated();
+    fadeInCards();
+  } catch(err){
+    console.error('loadAll error', err);
+    alert('Failed to fetch live data. Check console.');
+  } finally {
+    showLoader(false);
+  }
+}
+
+/* ============================
+   RENDER GLOBAL COUNTERS
+   ============================ */
+function renderGlobal(g){
+  if (!g) return;
+  qs('globalCases').innerText = num(g.cases);
+  qs('globalRecovered').innerText = num(g.recovered);
+  qs('globalDeaths').innerText = num(g.deaths);
+  // best-effort: vaccine not included in global response; we show dash until vaccine endpoint provides
+  qs('globalVax').innerText = num(g.vaccinated ?? null);
+}
+
+/* ============================
+   TOP-10 CHART
+   ============================ */
+function renderTop10(list){
+  const sorted = [...list].sort((a,b)=> b.cases - a.cases).slice(0,10);
+  const labels = sorted.map(s=>s.country);
+  const data = sorted.map(s=>s.cases);
+  const ctx = qs('topChart').getContext('2d');
+  if (topChart) topChart.destroy();
+  topChart = new Chart(ctx, {
+    type:'bar',
+    data: { labels, datasets:[{ label:'Confirmed', data, backgroundColor: labels.map(()=> 'rgba(59,130,246,0.8)') }]},
+    options: { responsive:true, maintainAspectRatio:false, animation: { duration: 800 } }
+  });
+}
+
+/* ============================
+   POPULATE COUNTRY SELECTS & DATALIST
+   ============================ */
+function populateSelectors(list){
+  const names = [...list].map(c=>c.country).sort((a,b)=>a.localeCompare(b));
+  const datalist = qs('countryOptions');
+  datalist.innerHTML = '';
+  const sel = qs('countrySelect');
+  const history = qs('compareA');
+  const compareB = qs('compareB');
+  const compareA = qs('compareA');
+
+  sel.innerHTML = '';
+  history.innerHTML = ''; compareB.innerHTML = ''; compareA.innerHTML = '';
+
+  names.forEach(name=>{
+    const opt = document.createElement('option'); opt.value = name; datalist.appendChild(opt);
+    sel.insertAdjacentHTML('beforeend', `<option value="${name}">${name}</option>`);
+    history.insertAdjacentHTML('beforeend', `<option value="${name}">${name}</option>`);
+    compareA.insertAdjacentHTML('beforeend', `<option value="${name}">${name}</option>`);
+    compareB.insertAdjacentHTML('beforeend', `<option value="${name}">${name}</option>`);
+  });
+}
+
+/* ============================
+   COUNTRY DETAILS + PIE
+   ============================ */
+function showCountryDetails(name){
+  const country = countriesCache.find(c=> c.country.toLowerCase() === name.toLowerCase());
+  if (!country) return alert('Country not found');
+  qs('countryTitle').innerText = country.country;
+  qs('countryStats').innerText = `Confirmed: ${num(country.cases)} · Active: ${num(country.active)} · Recovered: ${num(country.recovered)} · Deaths: ${num(country.deaths)} · Vax(est): ${num(country.vaccinated)}`;
+  if (country.countryInfo?.flag) { qs('countryFlag').src = country.countryInfo.flag; qs('countryFlag').style.display = 'inline-block'; } else qs('countryFlag').style.display='none';
+
+  const ctx = qs('countryPie').getContext('2d');
+  if (countryPieChart) countryPieChart.destroy();
+  countryPieChart = new Chart(ctx, {
+    type:'doughnut',
+    data: {
+      labels:['Active','Recovered','Deaths','Vaccinated(est)'],
+      datasets:[{ data:[country.active||0, country.recovered||0, country.deaths||0, country.vaccinated||0], backgroundColor:['#f59e0b','#10b981','#ef4444','#3b82f6'] }]
+    },
+    options:{ responsive:true, maintainAspectRatio:false, animation:{ duration:800 } }
+  });
+}
+
+/* ============================
+   HISTORY (30 days) & PREDICT
+   ============================ */
+async function showHistory(country){
+  showLoader(true);
+  try {
+    const r = await safeFetch(`${API_HISTORY}/${encodeURIComponent(country)}?lastdays=30`).catch(()=>null);
+    if (!r) return alert('History not available for ' + country);
+    const timeline = r.timeline || r; // handle formats
+    const labels = Object.keys(timeline.cases);
+    const cases = Object.values(timeline.cases);
+    const deaths = Object.values(timeline.deaths);
+    const recovered = Object.values(timeline.recovered || timeline.cases.map(()=>0));
+
+    const ctx = qs('historyChart').getContext('2d');
+    if (historyChart) historyChart.destroy();
+    historyChart = new Chart(ctx, {
+      type:'line',
+      data: {
+        labels,
+        datasets:[
+          { label:'Cases', data:cases, borderColor:'#ef4444', fill:false, tension:0.2 },
+          { label:'Deaths', data:deaths, borderColor:'#374151', fill:false, tension:0.2 },
+          { label:'Recovered', data:recovered, borderColor:'#10b981', fill:false, tension:0.2 }
+        ]
+      },
+      options:{ responsive:true, maintainAspectRatio:false, animation:{ duration:900 } }
+    });
+  } catch(err){
+    console.error('history error', err);
+    alert('Could not load history');
+  } finally { showLoader(false); }
+}
+
+// Simple linear regression on last up-to-N days, predict Nout days
+function predictNext(values, out=7, trainLen=14){
+  const nTrain = Math.min(trainLen, values.length);
+  const train = values.slice(-nTrain);
+  const xs = train.map((_,i)=>i+1);
+  const ys = train;
+  const xMean = xs.reduce((a,b)=>a+b,0)/xs.length;
+  const yMean = ys.reduce((a,b)=>a+b,0)/ys.length;
+  const num = xs.reduce((s,xi,i)=> s + (xi - xMean)*(ys[i] - yMean), 0);
+  const den = xs.reduce((s,xi)=> s + (xi - xMean)*(xi - xMean), 0) || 1;
+  const slope = num/den;
+  const intercept = yMean - slope*xMean;
+  const lastX = xs[xs.length-1];
+  const preds = [];
+  for(let d=1; d<=out; d++){
+    preds.push(Math.max(0, Math.round(intercept + slope*(lastX + d))));
+  }
+  return preds;
+}
+
+/* ============================
+   COMPARE 2 COUNTRIES (FIXED)
+   ============================ */
+async function compareCountries(a,b){
+  if (!a && !b) { alert('Choose at least one country'); return; }
+  showLoader(true);
+  try {
+    const tasks = [];
+    if (a) tasks.push(safeFetch(`${API_HISTORY}/${encodeURIComponent(a)}?lastdays=30`).catch(()=>null));
+    if (b) tasks.push(safeFetch(`${API_HISTORY}/${encodeURIComponent(b)}?lastdays=30`).catch(()=>null));
+    const res = await Promise.all(tasks);
+    // labels from first valid result
+    let labels = [];
+    for(const r of res){ if (!r) continue; const tl = r.timeline || r; if (tl && tl.cases) { labels = Object.keys(tl.cases); break; } }
+    if (labels.length === 0) return alert('No historical data available for selected country(s).');
+
+    const datasets = [];
+    const colors = ['#ef4444','#3b82f6','#10b981','#f59e0b'];
+    let colorIndex = 0;
+    const names = [a,b].filter(Boolean);
+    for(let i=0;i<res.length;i++){
+      const r = res[i]; if (!r) continue;
+      const tl = r.timeline || r; const vals = Object.values(tl.cases || {});
+      datasets.push({ label: names[i] || `Country ${i+1}`, data: vals, borderColor: colors[colorIndex++], fill:false, tension:0.2 });
+    }
+
+    const ctx = qs('compareChart').getContext('2d');
+    if (compareChart) compareChart.destroy();
+    compareChart = new Chart(ctx, { type:'line', data:{ labels, datasets }, options:{ responsive:true, maintainAspectRatio:false, animation:{ duration:800 } } });
+  } catch(err){
+    console.error('compare error', err);
+    alert('Comparison failed. Check console.');
+  } finally { showLoader(false); }
+}
+
+/* ============================
+   NEWS (Google News RSS + Reddit) via proxy
+   ============================ */
+async function loadNews(){
+  try {
+    const [gTxt, rTxt] = await Promise.all([
+      fetch(CORS_PROXY + encodeURIComponent(NEWS_GOOGLE)).then(r=>r.text()).catch(()=>null),
+      fetch(CORS_PROXY + encodeURIComponent(REDDIT_RSS)).then(r=>r.text()).catch(()=>null)
+    ]);
+    const parser = new DOMParser();
+    let html = '';
+    if (gTxt) {
+      const gDoc = parser.parseFromString(gTxt, 'text/xml');
+      const items = [...gDoc.querySelectorAll('item')].slice(0,6);
+      html += '<ul class="small space-y-2">';
+      items.forEach(it => {
+        const t = it.querySelector('title')?.textContent || ''; const l = it.querySelector('link')?.textContent || '#';
+        html += `<li><a href="${l}" target="_blank" class="text-sky-600">${t}</a></li>`;
+      });
+      html += '</ul><hr/>';
+    }
+    if (rTxt) {
+      const rDoc = parser.parseFromString(rTxt, 'text/xml');
+      const items = [...rDoc.querySelectorAll('entry')].slice(0,6);
+      html += '<h4 class="small">Reddit (r/coronavirus)</h4><ul class="small">';
+      items.forEach(it => {
+        const t = it.querySelector('title')?.textContent || ''; const l = it.querySelector('link')?.getAttribute('href') || '#';
+        html += `<li><a href="${l}" target="_blank" class="text-sky-600">${t}</a></li>`;
+      });
+      html += '</ul>';
+    }
+    qs('news').innerHTML = html || '<div class="small muted">No news available.</div>';
+  } catch(err){
+    console.error('news error', err);
+    qs('news').innerHTML = '<div class="small muted">News unavailable.</div>';
+  }
+}
+
+/* ============================
+   CSV Download (current country table snapshot)
+   ============================ */
+function downloadCSV(){
+  if (!countriesCache.length) return alert('No data to download');
+  const header = ['country','cases','todayCases','deaths','todayDeaths','recovered','active','population','casesPerOneMillion','vaccinated'];
+  const rows = countriesCache.map(c => header.map(h => {
+    if (h === 'vaccinated') return c.vaccinated ?? '';
+    return (c[h] == null) ? '' : `"${String(c[h]).replace(/"/g,'""')}"`;
+  }).join(','));
+  const csv = [header.join(','), ...rows].join('\n');
+  const blob = new Blob([csv], { type: 'text/csv' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a'); a.href = url; a.download = 'covid_countries_snapshot.csv'; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+}
+
+/* ============================
+   Auto-refresh control
+   ============================ */
+function startAutoRefresh(){
+  stopAutoRefresh();
+  if (!qs('autoRefresh').checked) return;
+  const interval = parseInt(qs('refreshInterval').value,10) || 30000;
+  autoRefreshTimer = setInterval(async ()=> {
+    await loadAll();
+    await loadNews();
+  }, interval);
+}
+function stopAutoRefresh(){ if (autoRefreshTimer) { clearInterval(autoRefreshTimer); autoRefreshTimer = null; } }
+
+/* ============================
+   Helpers: find country by name tolerant
+   ============================ */
+function findCountryByName(q){
+  if (!q) return null;
+  q = q.trim().toLowerCase();
+  return countriesCache.find(c => c.country.toLowerCase() === q || (c.countryInfo?.iso2 && c.countryInfo.iso2.toLowerCase() === q) || (c.countryInfo?.iso3 && c.countryInfo.iso3.toLowerCase() === q));
+}
+
+/* ============================
+   Init & Event wiring
+   ============================ */
+document.addEventListener('DOMContentLoaded', async ()=> {
+  initMap();
+  showLoader(true);
+  try {
+    await loadAll();
+    await loadNews();
+    startAutoRefresh();
+    // Basic empty charts to reserve canvas space
+    const tctx = qs('topChart').getContext('2d'); topChart = new Chart(tctx, { type:'bar', data:{ labels:[], datasets:[{ data:[] }]}, options:{ maintainAspectRatio:false }});
+    const hctx = qs('historyChart').getContext('2d'); historyChart = new Chart(hctx, { type:'line', data:{ labels:[], datasets:[]}, options:{ maintainAspectRatio:false }});
+    const pctx = qs('countryPie').getContext('2d'); countryPieChart = new Chart(pctx, { type:'doughnut', data:{ labels:[], datasets:[]}, options:{ maintainAspectRatio:false }});
+    const cctx = qs('compareChart').getContext('2d'); compareChart = new Chart(cctx, { type:'line', data:{ labels:[], datasets:[]}, options:{ maintainAspectRatio:false }});
+  } catch(e){
+    console.error('bootstrap error', e);
+  } finally {
+    showLoader(false);
+  }
+});
+
+// Search
+qs('searchBtn').onclick = ()=> {
+  const q = qs('searchBox').value.trim();
+  const c = findCountryByName(q);
+  if (!c) return alert('Country not found — try picking from suggestions');
+  map.setView([c.countryInfo.lat, c.countryInfo.long], 5);
+  L.popup().setLatLng([c.countryInfo.lat, c.countryInfo.long]).setContent(`<b>${c.country}</b><br>Cases: ${num(c.cases)}`).openOn(map);
+};
+
+// Fit map
+qs('fitMap').onclick = ()=> {
+  const latlngs = countriesCache.filter(c=> c.countryInfo && c.countryInfo.lat).map(c => [c.countryInfo.lat, c.countryInfo.long]);
+  if (latlngs.length) map.fitBounds(latlngs);
+};
+
+// Detail & history buttons
+qs('detailBtn').onclick = ()=> {
+  const name = qs('countrySelect').value; if (!name) return alert('Select a country'); showCountryDetails(name);
+};
+qs('historyBtn').onclick = ()=> {
+  const name = qs('countrySelect').value || qs('searchBox').value; if (!name) return alert('Select or search a country'); showHistory(name);
+};
+
+// Predict
+qs('predictBtn').onclick = async ()=> {
+  const name = qs('countrySelect').value || qs('searchBox').value; if (!name) return alert('Select or search a country');
+  showLoader(true);
+  try {
+    const r = await safeFetch(`${API_HISTORY}/${encodeURIComponent(name)}?lastdays=30`);
+    const tl = r.timeline || r;
+    const labels = Object.keys(tl.cases);
+    const cases = Object.values(tl.cases);
+    const preds = predictNext(cases,7,14);
+    const futureDates = [];
+    const last = new Date(labels[labels.length-1]);
+    for(let i=1;i<=7;i++){ const d = new Date(last); d.setDate(d.getDate()+i); futureDates.push(d.toISOString().split('T')[0]); }
+    const allLabels = [...labels, ...futureDates];
+    const allData = [...cases, ...preds];
+    if (historyChart) historyChart.destroy();
+    const ctx = qs('historyChart').getContext('2d');
+    historyChart = new Chart(ctx, { type:'line', data:{ labels:allLabels, datasets:[{ label:'Cases + prediction', data:allData, borderColor:'#ef4444', fill:false }]}, options:{ responsive:true, maintainAspectRatio:false, animation:{ duration:900 } }});
+  } catch(err){ console.error(err); alert('Prediction failed'); } finally { showLoader(false); }
+};
+
+// Compare
+qs('compareBtn').onclick = ()=> {
+  const a = qs('compareA').value || null; const b = qs('compareB').value || null;
+  compareCountries(a,b);
+};
+
+// CSV download
+qs('downloadBtn').onclick = downloadCSV;
+qs('downloadCSV').onclick = downloadCSV;
+
+
+// Auto-refresh / manual refresh / theme toggle
+qs('refreshBtn').onclick = async ()=> { await loadAll(); await loadNews(); };
+qs('autoRefresh').onchange = ()=> { if (qs('autoRefresh').checked) startAutoRefresh(); else stopAutoRefresh(); };
+qs('refreshInterval').onchange = ()=> { if (qs('autoRefresh').checked) startAutoRefresh(); };
+qs('themeToggle').onclick = ()=> document.documentElement.classList.toggle('dark');
+
+// Center on selected
+qs('autoCenter').onclick = ()=> {
+  const name = qs('countrySelect').value || qs('searchBox').value; const c = findCountryByName(name);
+  if (!c) return alert('Select a country'); map.setView([c.countryInfo.lat, c.countryInfo.long], 5);
+};
+
+/* ============================
+  HELPER: Update last updated timestamp
+  ============================ */
+function updateLastUpdated(){ qs('lastUpdated').innerText = new Date().toLocaleString(); }
+
+/* ============================
+  Small: render topChart initial empty handled earlier,
+  loadAll() will render real charts, here implement loadAll wrapper
+  ============================ */
+async function loadAll(){
+  await loadAllData();
+}
+
+/* ============================
+  MAIN: loadAllData (separated to use inside auto-refresh)
+  ============================ */
+async function loadAllData(){
+  showLoader(true);
+  try {
+    const [countries, global, vaccines] = await Promise.all([
+      safeFetch(API_COUNTRIES).catch(()=>null),
+      safeFetch(API_GLOBAL).catch(()=>null),
+      safeFetch(API_VACCINES).catch(()=>null)
+    ]);
+    if (!countries) throw new Error('Countries fetch failed');
+    // attach vaccine values
+    const vmap = {};
+    if (Array.isArray(vaccines)) vaccines.forEach(v => vmap[v.country] = v.timeline ? Object.values(v.timeline)[0] : null);
+    countries.forEach(c => c.vaccinated = vmap[c.country] ?? null);
+
+    countriesCache = countries;
+    renderGlobal(global || {});
+    renderMarkers(countries);
+    populateSelectors(countries);
+    renderTop10(countries);
+    updateLastUpdated();
+  } catch(err){
+    console.error('loadAllData err', err);
+  } finally {
+    showLoader(false);
+  }
+}
+
+/* expose loadAll used earlier */
+async function loadAllWrapper(){ await loadAllData(); }
+
+/* initialize map & first load (legacy name used in earlier code) */
+async function loadAll(){
+  await loadAllData();
+}
+
+/* start auto-refresh at default 30s */
+startAutoRefresh();
+
+/* initial load on script run (if not triggered already) */
+(async function bootstrap(){
+  initMap();
+  showLoader(true);
+  try {
+    await loadAllData();
+    await loadNews();
+    fadeInCards();
+  } catch(e){ console.error('bootstrap err', e); }
+  finally { showLoader(false); }
+})();
+</script>
+</body>
+</html>
